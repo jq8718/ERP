@@ -1,0 +1,9 @@
+{% if review_history %}
+<section class="panel" style="margin-top: 16px;">
+  <h2>审核记录</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>操作</th><th>审核人</th><th>原因 / 意见</th><th>时间</th></tr></thead>
+    <tbody>{% for log in review_history %}<tr><td>{{ log.action }}</td><td>{{ log.operator|default:"" }}</td><td>{{ log.reason }}</td><td>{{ log.created_at|date:"Y-m-d H:i" }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}

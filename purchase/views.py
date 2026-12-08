@@ -3,6 +3,7 @@ from io import StringIO
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import F, Q
 from django.http import HttpResponse, JsonResponse
@@ -15,6 +16,8 @@ from django.views.generic.edit import CreateView
 from django.utils import timezone
 
 from accounts.permissions import PermissionCode, can_view_amount, require_any_erp_permission, require_erp_permission, user_has_permission
+from approvals.order_permissions import can_review_order, can_review_order_type
+from approvals.order_review import notify_order_rejected, order_review_history
 from files.services import csv_upload_validation_error, export_queryset_to_csv, record_print_log, uploaded_csv_text_file
 from files.view_helpers import build_attachment_panel, export_file_response
 from inventory.models import InventoryBatch, WarehouseLocation
@@ -45,7 +48,7 @@ from .import_services import (
     import_supplier_returns_from_csv,
 )
 from .models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequest, PurchaseRequestItem, SupplierReturn, SupplierReturnItem
-from .services import confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request
+from .services import approve_purchase_order, confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request
 
 
 class PurchaseRequestListView(ErpListView):
@@ -394,7 +397,7 @@ class PurchaseOrderListView(ErpListView):
     page_title = "采购单"
     create_url_name = "purchase:purchase_order_create"
     create_permission_required = PermissionCode.PURCHASE_PROCESS
-    view_permission_required = (PermissionCode.PURCHASE_VIEW, PermissionCode.PURCHASE_PROCESS, PermissionCode.FINANCE_VIEW_AMOUNT)
+    view_permission_required = (PermissionCode.PURCHASE_VIEW, PermissionCode.PURCHASE_PROCESS, PermissionCode.FINANCE_VIEW_AMOUNT, PermissionCode.PURCHASE_APPROVE, PermissionCode.ADMIN_PERMISSION_MANAGE)
     permission_denied_message = "缺少采购数据查看权限"
     detail_url_name = "purchase:purchase_order_detail"
     columns = (
@@ -644,6 +647,8 @@ class PurchaseOrderCreateView(LoginRequiredMixin, CreateView):
         with transaction.atomic():
             self.object = form.save(commit=False, user=self.request.user)
             self.object.status = PurchaseOrder.Status.PENDING_APPROVAL if submit_for_approval else PurchaseOrder.Status.DRAFT
+            if submit_for_approval:
+                self.object.submitted_by = self.request.user
             self.object.save()
             item_formset.instance = self.object
             item_formset.save()
@@ -717,6 +722,8 @@ class PurchaseOrderUpdateView(LoginRequiredMixin, View):
             order.order_date = submitted_order.order_date
             order.remark = submitted_order.remark
             order.status = PurchaseOrder.Status.PENDING_APPROVAL if submit_for_approval else PurchaseOrder.Status.DRAFT
+            if submit_for_approval:
+                order.submitted_by = request.user
             order.save()
             item_formset.instance = order
             item_formset.save()
@@ -785,8 +792,10 @@ class PurchaseOrderDetailView(LoginRequiredMixin, DetailView):
         context["page_title"] = f"采购单 {self.object.purchase_order_no}"
         context["can_view_amount"] = can_view_amount(self.request.user)
         context["can_edit"] = can_process_purchase and self.object.status in [PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.REJECTED]
-        context["can_approve"] = can_process_purchase and self.object.status == PurchaseOrder.Status.PENDING_APPROVAL
-        context["can_reject"] = can_process_purchase and self.object.status == PurchaseOrder.Status.PENDING_APPROVAL
+        context["can_submit"] = can_process_purchase and self.object.status in [PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.REJECTED]
+        context["can_approve"] = can_review_order(self.request.user, self.object) and self.object.status == PurchaseOrder.Status.PENDING_APPROVAL
+        context["can_reject"] = can_review_order(self.request.user, self.object) and _purchase_order_can_reject(self.object)
+        context["review_history"] = order_review_history("purchase_order", self.object.pk)
         context["can_void"] = can_process_purchase and self.object.status in [
             PurchaseOrder.Status.DRAFT,
             PurchaseOrder.Status.PENDING_APPROVAL,
@@ -891,9 +900,33 @@ class PurchaseOrderVoidView(LoginRequiredMixin, View):
         return redirect("purchase:purchase_order_detail", pk=pk)
 
 
-class PurchaseOrderApproveView(LoginRequiredMixin, View):
+class PurchaseOrderSubmitView(LoginRequiredMixin, View):
     def post(self, request, pk):
         require_erp_permission(request.user, PermissionCode.PURCHASE_PROCESS, "缺少采购单据处理权限")
+        with transaction.atomic():
+            order = _filter_purchase_order_queryset_for_user(
+                PurchaseOrder.objects.select_for_update(), request.user
+            ).filter(pk=pk).first()
+            if not order:
+                messages.error(request, "采购单不存在或无权限操作")
+                return redirect("purchase:purchase_order_list")
+            if order.status not in [PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.REJECTED]:
+                messages.error(request, "只有草稿或已驳回采购单可以提交审核")
+                return redirect("purchase:purchase_order_detail", pk=pk)
+            if not order.items.exists():
+                messages.error(request, "采购单没有明细，不能提交审核")
+                return redirect("purchase:purchase_order_detail", pk=pk)
+            order.status = PurchaseOrder.Status.PENDING_APPROVAL
+            order.submitted_by = request.user
+            order.save(update_fields=["status", "submitted_by"])
+        messages.success(request, "采购单已提交审核")
+        return redirect("purchase:purchase_order_detail", pk=pk)
+
+
+class PurchaseOrderApproveView(LoginRequiredMixin, View):
+    def post(self, request, pk):
+        if not can_review_order_type(request.user, "purchase_order"):
+            raise PermissionDenied("缺少采购单审核权限")
         verification_response = require_second_verify(request, "purchase:purchase_order_detail", pk)
         if verification_response:
             return verification_response
@@ -903,6 +936,8 @@ class PurchaseOrderApproveView(LoginRequiredMixin, View):
                     PurchaseOrder.objects.select_for_update().prefetch_related("items__material"),
                     request.user,
                 ).get(pk=pk)
+                if not can_review_order(request.user, order):
+                    raise PermissionDenied("制单人、提交人或采购经办人不能审核自己的采购单")
                 if order.status != PurchaseOrder.Status.PENDING_APPROVAL:
                     messages.error(request, "只有待审核采购单可以审核通过")
                     return redirect("purchase:purchase_order_detail", pk=pk)
@@ -910,8 +945,10 @@ class PurchaseOrderApproveView(LoginRequiredMixin, View):
                     messages.error(request, "采购单没有明细，不能审核通过")
                     return redirect("purchase:purchase_order_detail", pk=pk)
                 before_snapshot = _purchase_order_snapshot(order)
-                order.status = PurchaseOrder.Status.APPROVED
-                order.save(update_fields=["status"])
+                result = approve_purchase_order(order.pk, request.user.pk)
+                if not result.success:
+                    messages.error(request, result.message)
+                    return redirect("purchase:purchase_order_detail", pk=pk)
                 after_snapshot = _purchase_order_snapshot(order)
         except PurchaseOrder.DoesNotExist:
             messages.error(request, "采购单不存在")
@@ -932,7 +969,8 @@ class PurchaseOrderApproveView(LoginRequiredMixin, View):
 
 class PurchaseOrderRejectView(LoginRequiredMixin, View):
     def post(self, request, pk):
-        require_erp_permission(request.user, PermissionCode.PURCHASE_PROCESS, "缺少采购单据处理权限")
+        if not can_review_order_type(request.user, "purchase_order"):
+            raise PermissionDenied("缺少采购单审核权限")
         reason, reason_response = require_post_reason(
             request,
             "purchase:purchase_order_detail",
@@ -948,13 +986,18 @@ class PurchaseOrderRejectView(LoginRequiredMixin, View):
                     PurchaseOrder.objects.select_for_update().prefetch_related("items__material"),
                     request.user,
                 ).get(pk=pk)
-                if order.status != PurchaseOrder.Status.PENDING_APPROVAL:
-                    messages.error(request, "只有待审核采购单可以驳回")
+                if not can_review_order(request.user, order):
+                    raise PermissionDenied("制单人、提交人或采购经办人不能审核自己的采购单")
+                if not _purchase_order_can_reject(order):
+                    messages.error(request, "只有待审核或尚未生成进货单的已通过采购单可以驳回")
                     return redirect("purchase:purchase_order_detail", pk=pk)
                 before_snapshot = _purchase_order_snapshot(order)
                 order.status = PurchaseOrder.Status.REJECTED
-                order.save(update_fields=["status"])
+                order.approved_by = None
+                order.approved_at = None
+                order.save(update_fields=["status", "approved_by", "approved_at"])
                 after_snapshot = _purchase_order_snapshot(order)
+                notify_order_rejected(order, "purchase_order", reason)
         except PurchaseOrder.DoesNotExist:
             messages.error(request, "采购单不存在")
             return redirect("purchase:purchase_order_list")
@@ -1938,7 +1981,7 @@ def _can_view_all_purchase(user) -> bool:
 
 
 def _filter_purchase_order_queryset_for_user(queryset, user):
-    if _can_view_all_purchase(user):
+    if _can_view_all_purchase(user) or can_review_order_type(user, "purchase_order"):
         return queryset
     if user_has_permission(user, PermissionCode.PURCHASE_PROCESS):
         return queryset.filter(Q(purchase_owner=user) | Q(created_by=user)).distinct()
@@ -1964,6 +2007,14 @@ def _filter_supplier_return_queryset_for_user(queryset, user):
             | Q(created_by=user)
         ).distinct()
     return queryset.none()
+
+
+def _purchase_order_can_reject(order):
+    return (
+        order.status in [PurchaseOrder.Status.PENDING_APPROVAL, PurchaseOrder.Status.APPROVED]
+        and not order.items.filter(received_qty__gt=0).exists()
+        and not order.receipts.exclude(status=PurchaseReceipt.Status.VOIDED).exists()
+    )
 
 
 def _purchase_request_snapshot(purchase_request: PurchaseRequest) -> dict:

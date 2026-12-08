@@ -97,9 +97,10 @@ def _can_view_inventory(user) -> bool:
 
 def _sales_order(user, source_doc_id: int) -> bool:
     from sales.models import SalesOrder
+    from approvals.order_permissions import can_review_order_type
 
     queryset = SalesOrder.objects.filter(id=source_doc_id)
-    if _can_view_sales_scope(user):
+    if _can_view_sales_scope(user) or can_review_order_type(user, "sales_order"):
         return queryset.exists()
     return queryset.filter(Q(customer__sales_owner=user) | Q(created_by=user)).exists()
 
@@ -186,8 +187,9 @@ def _purchase_request_no(source_doc_id: int) -> str:
 
 def _purchase_order(user, source_doc_id: int) -> bool:
     from purchase.models import PurchaseOrder
+    from approvals.order_permissions import can_review_order_type
 
-    if not _can_view_purchase(user):
+    if not (_can_view_purchase(user) or can_review_order_type(user, "purchase_order")):
         return False
     return PurchaseOrder.objects.filter(id=source_doc_id).exists()
 

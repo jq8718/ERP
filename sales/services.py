@@ -3,10 +3,12 @@ from __future__ import annotations
 from decimal import Decimal
 
 from django.db import transaction
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.db.models import Sum
 
 from bom.models import Bom, BomItem
+from approvals.order_permissions import can_review_order
 from bom.services import UnitConversionMissing, required_component_qty_base
 from inventory.exceptions import InventoryError
 from inventory.models import Inventory, InventoryBatch, InventoryTransaction
@@ -46,6 +48,9 @@ def confirm_sales_order(
                 return ServiceResult(False, "DOC_NOT_FOUND", "销售订单不存在")
             if sales_order.status != SalesOrder.Status.PENDING_APPROVAL:
                 return ServiceResult(False, "STATE_INVALID_TRANSITION", "当前销售订单状态不能审核确认")
+            operator = get_user_model().objects.filter(pk=operator_id).first()
+            if not operator or not can_review_order(operator, sales_order):
+                return ServiceResult(False, "AUTH_NO_PERMISSION", "须由其他管理员或有销售订单审核权限的经理审核，制单人和提交人不能自审")
 
             items = list(
                 SalesOrderItem.objects.select_for_update()
@@ -401,6 +406,7 @@ def convert_sample_loan_item_to_sales_order(
                 order_date=timezone.localdate(),
                 delivery_date=sample_loan.expected_return_date,
                 status=SalesOrder.Status.PENDING_APPROVAL,
+                submitted_by_id=operator_id,
                 total_amount=(convert_qty * unit_price).quantize(Decimal("0.01")),
                 created_by_id=operator_id,
                 updated_by_id=operator_id,

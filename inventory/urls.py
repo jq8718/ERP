@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    FinishedInventoryListView,
+    FinishedInventoryExportView,
     InventoryBatchListView,
     InventoryBatchDetailView,
     InventoryBatchAdjustView,
@@ -41,6 +43,8 @@ from .views import (
 app_name = "inventory"
 
 urlpatterns = [
+    path("finished/", FinishedInventoryListView.as_view(), name="finished_inventory_list"),
+    path("finished/export/", FinishedInventoryExportView.as_view(), name="finished_inventory_export"),
     path("locations/", WarehouseLocationListView.as_view(), name="warehouse_location_list"),
     path("locations/export/", WarehouseLocationExportView.as_view(), name="warehouse_location_export"),
     path("locations/new/", WarehouseLocationCreateView.as_view(), name="warehouse_location_create"),

@@ -514,6 +514,8 @@
           <a class="nav-link" href="{% url 'system:dashboard' %}">工作台</a>
           <a class="nav-link" href="{% url 'notifications:message_list' %}">系统消息</a>
           <a class="nav-link" href="{% url 'approvals:approval_list' %}">审批</a>
+          {% has_any_erp_perm request.user "sales.approve" "purchase.approve" "admin.permission_manage" as can_review_orders %}
+          {% if can_review_orders %}<a class="nav-link" href="{% url 'approvals:order_review_list' %}">采购/销售审核</a>{% endif %}
           {% if can_manage_permissions %}
             <a class="nav-link" href="{% url 'approvals:approval_rule_list' %}">审批规则</a>
           {% endif %}
@@ -526,6 +528,9 @@
           </button>
           <div class="nav-items" id="nav-items-sales">
             <a class="nav-link" href="{% url 'sales:sales_order_list' %}">销售订单</a>
+            {% if can_sales_view or can_sales_process or can_sales_view_all %}
+              <a class="nav-link" href="{% url 'inventory:finished_inventory_list' %}">成品库存</a>
+            {% endif %}
             <a class="nav-link" href="{% url 'sales:shortage_alert_list' %}">欠料提醒</a>
             <a class="nav-link" href="{% url 'sales:sales_shipment_workbench' %}">销售出库</a>
             <a class="nav-link" href="{% url 'sales:sample_loan_list' %}">借样</a>

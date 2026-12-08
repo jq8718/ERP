@@ -22,7 +22,7 @@ from purchase.models import (
     SupplierReturn,
     SupplierReturnItem,
 )
-from purchase.services import confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request, create_purchase_request_from_shortages
+from purchase.services import approve_purchase_order, confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request, create_purchase_request_from_shortages
 from sales.models import SalesOrder, SalesOrderItem, SalesShipment, ShortageAlert
 from sales.services import confirm_sales_order
 from sales.services import confirm_sales_shipment
@@ -33,6 +33,12 @@ from system.services import process_pending_events
 class PurchaseReceiptServiceTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="buyer", password="x")
+        self.reviewer = get_user_model().objects.create_user(username="purchase-reviewer", password="x")
+        review_role = Role.objects.create(role_code="purchase-reviewer", role_name="采购经理")
+        for code in (PermissionCode.SALES_APPROVE, PermissionCode.PURCHASE_APPROVE):
+            permission, _ = Permission.objects.get_or_create(permission_code=code, defaults={"permission_name": code, "permission_type": "action"})
+            review_role.permissions.add(permission)
+        self.reviewer.roles.add(review_role)
         self.customer = Customer.objects.create(customer_no="C001", customer_name="测试客户")
         self.supplier = Supplier.objects.create(supplier_no="S001", supplier_name="测试供应商")
         self.location = WarehouseLocation.objects.create(location_code="A01", location_name="A01")
@@ -167,7 +173,7 @@ class PurchaseReceiptServiceTests(TestCase):
             line_amount=Decimal("50"),
             line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
         )
-        self.assertTrue(confirm_sales_order(sales_order.id, self.user.id).success)
+        self.assertTrue(confirm_sales_order(sales_order.id, self.reviewer.id).success)
         sales_item.refresh_from_db()
         self.assertIsNone(sales_item.locked_bom)
         self.assertEqual(sales_item.inventory_check_status, SalesOrderItem.InventoryCheckStatus.SHORTAGE)
@@ -182,6 +188,7 @@ class PurchaseReceiptServiceTests(TestCase):
         order_result = create_purchase_order_from_request(purchase_request.id, self.supplier.id, self.user.id)
         self.assertTrue(order_result.success)
         purchase_order = PurchaseOrder.objects.get(pk=order_result.data["purchase_order_id"])
+        self.assertTrue(approve_purchase_order(purchase_order.pk, self.reviewer.pk).success)
         purchase_item = purchase_order.items.get()
         receipt = PurchaseReceipt.objects.create(
             purchase_receipt_no="GR-RESALE",
@@ -302,7 +309,7 @@ class PurchaseReceiptServiceTests(TestCase):
             line_amount=Decimal("100.00"),
             line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
         )
-        confirm_sales_order(sales_order.id, self.user.id)
+        confirm_sales_order(sales_order.id, self.reviewer.id)
         return sales_order, item
 
     def test_confirm_purchase_receipt_creates_batch_inventory_and_transaction(self):
@@ -1140,7 +1147,7 @@ class PurchaseReceiptServiceTests(TestCase):
         request.refresh_from_db()
         request_item.refresh_from_db()
         self.assertEqual(order.supplier, self.supplier)
-        self.assertEqual(order.status, PurchaseOrder.Status.APPROVED)
+        self.assertEqual(order.status, PurchaseOrder.Status.PENDING_APPROVAL)
         self.assertEqual(order_item.purchase_request_item, request_item)
         self.assertEqual(order_item.order_qty, Decimal("12.0000"))
         self.assertEqual(request_item.line_status, PurchaseRequestItem.LineStatus.ORDERED)
@@ -1363,7 +1370,7 @@ class PurchaseReceiptServiceTests(TestCase):
         self.assertEqual(audit_log.after_snapshot["operation_reason"], "测试作废")
 
     def test_purchase_order_approve_pending_order_and_enables_receipt_action(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.PURCHASE_PROCESS)
         order = PurchaseOrder.objects.create(
             purchase_order_no="PO-APPROVE",
@@ -1394,10 +1401,11 @@ class PurchaseReceiptServiceTests(TestCase):
         self.assertEqual(response["Location"], f"/purchase/orders/{order.id}/")
         order.refresh_from_db()
         self.assertEqual(order.status, PurchaseOrder.Status.APPROVED)
+        self.client.force_login(self.user)
         detail_response = self.client.get(f"/purchase/orders/{order.id}/")
         self.assertContains(detail_response, "生成进货单")
         audit_log = AuditLog.objects.get(action="purchase_order_approve", source_doc_id=order.id)
-        self.assertEqual(audit_log.operator, self.user)
+        self.assertEqual(audit_log.operator, self.reviewer)
         self.assertEqual(audit_log.before_snapshot["status"], PurchaseOrder.Status.PENDING_APPROVAL)
         self.assertEqual(audit_log.after_snapshot["status"], PurchaseOrder.Status.APPROVED)
 
@@ -1430,7 +1438,7 @@ class PurchaseReceiptServiceTests(TestCase):
         self.assertFalse(AuditLog.objects.filter(action="purchase_order_approve", source_doc_id=order.id).exists())
 
     def test_purchase_order_reject_pending_order_and_writes_audit_log(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.PURCHASE_PROCESS)
         order = PurchaseOrder.objects.create(
             purchase_order_no="PO-REJECT",
@@ -1455,6 +1463,7 @@ class PurchaseReceiptServiceTests(TestCase):
         self.assertEqual(response["Location"], f"/purchase/orders/{order.id}/")
         order.refresh_from_db()
         self.assertEqual(order.status, PurchaseOrder.Status.REJECTED)
+        self.client.force_login(self.user)
         detail_response = self.client.get(f"/purchase/orders/{order.id}/")
         self.assertContains(detail_response, "编辑")
         audit_log = AuditLog.objects.get(action="purchase_order_reject", source_doc_id=order.id)
@@ -1463,7 +1472,7 @@ class PurchaseReceiptServiceTests(TestCase):
         self.assertEqual(audit_log.after_snapshot["operation_reason"], "价格需复核")
 
     def test_purchase_order_reject_requires_reason(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.PURCHASE_PROCESS)
         order = PurchaseOrder.objects.create(
             purchase_order_no="PO-REJECT-NO-REASON",

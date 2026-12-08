@@ -145,7 +145,7 @@ if ($isIncremental) {
     if (-not (Test-Path -LiteralPath $manifestPath)) {
         throw "Incremental update manifest is missing: $manifestPath"
     }
-    foreach ($line in Get-Content -LiteralPath $manifestPath) {
+    foreach ($line in Get-Content -LiteralPath $manifestPath -Encoding UTF8) {
         if ($line -notmatch '^([0-9A-Fa-f]{64})\s+(.+)$') {
             throw "Invalid incremental update manifest entry: $line"
         }

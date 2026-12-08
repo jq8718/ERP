@@ -5,6 +5,7 @@ from io import StringIO
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import F, Q, Sum
 from django.http import HttpResponse, JsonResponse
@@ -16,6 +17,8 @@ from django.views.generic import DetailView, TemplateView
 from django.views.generic.edit import CreateView
 
 from accounts.permissions import PermissionCode, can_view_amount, can_view_customer_contact, require_any_erp_permission, require_erp_permission, user_has_permission
+from approvals.order_permissions import can_review_order, can_review_order_type
+from approvals.order_review import notify_order_rejected, order_review_history
 from files.services import csv_upload_validation_error, export_queryset_to_csv, record_print_log, uploaded_csv_text_file
 from files.view_helpers import build_attachment_panel, export_file_response
 from inventory.models import InventoryBatch
@@ -78,7 +81,7 @@ from .services import (
 class SalesOrderListView(ErpListView):
     model = SalesOrder
     page_title = "销售订单"
-    view_permission_required = (PermissionCode.SALES_VIEW, PermissionCode.SALES_PROCESS, PermissionCode.SALES_VIEW_ALL)
+    view_permission_required = (PermissionCode.SALES_VIEW, PermissionCode.SALES_PROCESS, PermissionCode.SALES_VIEW_ALL, PermissionCode.SALES_APPROVE, PermissionCode.ADMIN_PERMISSION_MANAGE)
     permission_denied_message = "缺少销售数据查看权限"
     create_url_name = "sales:sales_order_create"
     create_permission_required = PermissionCode.SALES_PROCESS
@@ -349,10 +352,14 @@ class SalesOrderCreateView(LoginRequiredMixin, CreateView):
         with transaction.atomic():
             self.object = form.save(commit=False, user=self.request.user)
             self.object.status = SalesOrder.Status.PENDING_APPROVAL if submit_for_approval else SalesOrder.Status.DRAFT
+            if submit_for_approval:
+                self.object.submitted_by = self.request.user
             self.object.save()
             item_formset.instance = self.object
             item_formset.save()
             recalculate_sales_order_total(self.object)
+            if submit_for_approval:
+                self.object.items.update(line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL)
 
         messages.success(self.request, "销售订单已保存")
         return redirect(self.get_success_url())
@@ -382,7 +389,7 @@ class SalesOrderUpdateView(LoginRequiredMixin, View):
 
     def post(self, request, pk):
         require_erp_permission(request.user, PermissionCode.SALES_PROCESS, "缺少销售单据处理权限")
-        order = self._get_order(request, pk, for_update=True)
+        order = self._get_order(request, pk)
         if not order:
             return redirect("sales:sales_order_list")
         if order.status not in self.editable_statuses:
@@ -404,13 +411,20 @@ class SalesOrderUpdateView(LoginRequiredMixin, View):
             return self._render(request, order, form, item_formset)
 
         with transaction.atomic():
+            locked_order = SalesOrder.objects.select_for_update().get(pk=pk)
+            if locked_order.status not in self.editable_statuses:
+                messages.error(request, "只有草稿或已驳回销售订单可以编辑")
+                return redirect("sales:sales_order_detail", pk=pk)
             order = form.save(commit=False, user=request.user)
             order.status = SalesOrder.Status.PENDING_APPROVAL if submit_for_approval else SalesOrder.Status.DRAFT
+            if submit_for_approval:
+                order.submitted_by = request.user
             order.version += 1
             order.save()
             item_formset.instance = order
             item_formset.save()
             recalculate_sales_order_total(order)
+            order.items.update(line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL if submit_for_approval else SalesOrderItem.LineStatus.DRAFT)
             operation_reason = optional_post_reason(request, default="页面编辑销售订单")
             after_snapshot = {**_sales_order_snapshot(order), "operation_reason": operation_reason}
             order.change_logs.create(
@@ -480,16 +494,17 @@ class SalesOrderDetailView(LoginRequiredMixin, DetailView):
         can_process_sales = _can_process_sales(self.request.user)
         context["page_title"] = f"销售订单 {self.object.sales_order_no}"
         context["can_view_amount"] = can_view_amount(self.request.user)
-        context["can_submit"] = can_process_sales and self.object.status == SalesOrder.Status.DRAFT
+        context["can_submit"] = can_process_sales and self.object.status in [SalesOrder.Status.DRAFT, SalesOrder.Status.REJECTED]
         context["can_edit"] = can_process_sales and self.object.status in [SalesOrder.Status.DRAFT, SalesOrder.Status.REJECTED]
-        context["can_return_for_revision"] = can_process_sales and _sales_order_can_return_for_revision(self.object)
+        context["can_return_for_revision"] = can_review_order(self.request.user, self.object) and _sales_order_can_return_for_revision(self.object)
         context["can_void"] = can_process_sales and self.object.status in [
             SalesOrder.Status.DRAFT,
             SalesOrder.Status.PENDING_APPROVAL,
             SalesOrder.Status.REJECTED,
         ]
         context["can_process_sales"] = can_process_sales
-        context["can_confirm"] = can_process_sales and self.object.status == SalesOrder.Status.PENDING_APPROVAL
+        context["can_confirm"] = can_review_order(self.request.user, self.object) and self.object.status == SalesOrder.Status.PENDING_APPROVAL
+        context["review_history"] = order_review_history("sales_order", self.object.pk)
         context["can_recheck_inventory"] = can_process_sales and _sales_order_can_recheck_inventory(self.object)
         context["can_create_shipment"] = can_process_sales and _sales_order_has_shippable_items(self.object)
         context["invoice_summary"] = _sales_order_invoice_summary(self.object)
@@ -539,16 +554,17 @@ class SalesOrderSubmitView(LoginRequiredMixin, View):
         try:
             with transaction.atomic():
                 order = _filter_sales_order_queryset_for_user(SalesOrder.objects.select_for_update(), request.user).get(pk=pk)
-                if order.status != SalesOrder.Status.DRAFT:
-                    messages.error(request, "只有草稿销售订单可以提交审核")
+                if order.status not in [SalesOrder.Status.DRAFT, SalesOrder.Status.REJECTED]:
+                    messages.error(request, "只有草稿或已驳回销售订单可以提交审核")
                     return redirect("sales:sales_order_detail", pk=pk)
                 if not order.items.exists():
                     messages.error(request, "销售订单没有明细，不能提交审核")
                     return redirect("sales:sales_order_detail", pk=pk)
                 order.status = SalesOrder.Status.PENDING_APPROVAL
+                order.submitted_by = request.user
                 order.updated_by = request.user
                 order.version += 1
-                order.save(update_fields=["status", "updated_by", "updated_at", "version"])
+                order.save(update_fields=["status", "submitted_by", "updated_by", "updated_at", "version"])
                 order.items.update(line_status="pending_approval")
         except SalesOrder.DoesNotExist:
             messages.error(request, "销售订单不存在")
@@ -612,7 +628,8 @@ class SalesOrderVoidView(LoginRequiredMixin, View):
 
 class SalesOrderConfirmView(LoginRequiredMixin, View):
     def post(self, request, pk):
-        require_erp_permission(request.user, PermissionCode.SALES_PROCESS, "缺少销售单据处理权限")
+        if not can_review_order_type(request.user, "sales_order"):
+            raise PermissionDenied("缺少销售订单审核权限")
         verification_response = require_second_verify(request, "sales:sales_order_detail", pk)
         if verification_response:
             return verification_response
@@ -636,7 +653,8 @@ class SalesOrderConfirmView(LoginRequiredMixin, View):
 
 class SalesOrderReturnForRevisionView(LoginRequiredMixin, View):
     def post(self, request, pk):
-        require_erp_permission(request.user, PermissionCode.SALES_PROCESS, "缺少销售单据处理权限")
+        if not can_review_order_type(request.user, "sales_order"):
+            raise PermissionDenied("缺少销售订单审核权限")
         reason, reason_response = require_post_reason(
             request,
             "sales:sales_order_detail",
@@ -653,6 +671,8 @@ class SalesOrderReturnForRevisionView(LoginRequiredMixin, View):
                     .prefetch_related("items", "shipments")
                     .get(pk=pk)
                 )
+                if not can_review_order(request.user, order):
+                    raise PermissionDenied("制单人或提交人不能审核自己的销售订单")
                 if not _sales_order_can_return_for_revision(order):
                     messages.error(request, "只有未出货且未进入生产的待审核、待 BOM 处理或已确认销售订单可以退回修改")
                     return redirect("sales:sales_order_detail", pk=pk)
@@ -677,6 +697,7 @@ class SalesOrderReturnForRevisionView(LoginRequiredMixin, View):
                     before_snapshot=before_snapshot,
                     after_snapshot=after_snapshot,
                 )
+                notify_order_rejected(order, "sales_order", reason)
         except SalesOrder.DoesNotExist:
             messages.error(request, "销售订单不存在或无权限操作")
             return redirect("sales:sales_order_list")
@@ -2871,6 +2892,10 @@ def _sales_order_can_return_for_revision(order: SalesOrder) -> bool:
         return False
     if any(item.shipped_qty > 0 for item in order.items.all()):
         return False
+    if order.items.filter(production_orders__isnull=False).exists():
+        return False
+    if order.shortage_alerts.filter(purchaserequestitem__isnull=False).exists():
+        return False
     return not order.shipments.exclude(status=SalesShipment.Status.VOIDED).exists()
 
 
@@ -3230,7 +3255,7 @@ def _contact_customer_queryset_for_user(user):
 
 
 def _filter_sales_order_queryset_for_user(queryset, user):
-    if _can_view_all_sales(user):
+    if _can_view_all_sales(user) or can_review_order_type(user, "sales_order"):
         return queryset
     return queryset.filter(Q(customer__sales_owner=user) | Q(created_by=user)).distinct()
 

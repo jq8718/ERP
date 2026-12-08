@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from bom.models import Bom, BomItem
+from accounts.models import Permission, Role
 from finance.models import (
     CustomerCreditBalance,
     CustomerCreditBalanceTransaction,
@@ -33,6 +34,7 @@ from inventory.models import Inventory, InventoryBatch, WarehouseLocation
 from masterdata.models import Customer, CustomerProduct, Material, MaterialSupplierPrice, Supplier
 from purchase.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem
 from purchase.services import (
+    approve_purchase_order,
     confirm_purchase_receipt,
     create_purchase_order_from_request,
     create_purchase_request_from_shortages,
@@ -118,6 +120,12 @@ def _run_business_smoke(tag: str, operator_id: int | None) -> list[dict]:
 
 
 def _create_fixture(tag: str, operator_id: int | None) -> dict:
+    reviewer = get_user_model().objects.create_user(username=f"smoke-reviewer-{tag}")
+    role = Role.objects.create(role_code=f"smoke-reviewer-{tag}", role_name="冒烟测试审核经理")
+    for code, name in (("sales.approve", "审核销售订单"), ("purchase.approve", "审核采购单")):
+        permission, _ = Permission.objects.get_or_create(permission_code=code, defaults={"permission_name": name, "permission_type": "action"})
+        role.permissions.add(permission)
+    reviewer.roles.add(role)
     location = WarehouseLocation.objects.create(
         location_code=f"SMK-LOC-{tag}",
         location_name="冒烟测试库位",
@@ -235,6 +243,7 @@ def _create_fixture(tag: str, operator_id: int | None) -> dict:
     )
 
     return {
+        "reviewer_id": reviewer.pk,
         "location": location,
         "customer": customer,
         "supplier": supplier,
@@ -267,7 +276,7 @@ def _check_finished_stock_sales_flow(fixture: dict, operator_id: int | None, tag
         line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
     )
 
-    _assert_result(confirm_sales_order(sales_order.id, operator_id), "销售订单库存检查失败")
+    _assert_result(confirm_sales_order(sales_order.id, fixture["reviewer_id"]), "销售订单库存检查失败")
     sales_item.refresh_from_db()
     if sales_item.inventory_check_status != SalesOrderItem.InventoryCheckStatus.SUFFICIENT:
         raise CommandError("库存成品订单未识别为库存充足")
@@ -322,7 +331,7 @@ def _check_shortage_to_purchase_and_kitting_flow(fixture: dict, operator_id: int
         line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
     )
 
-    _assert_result(confirm_sales_order(sales_order.id, operator_id), "BOM 销售订单确认失败")
+    _assert_result(confirm_sales_order(sales_order.id, fixture["reviewer_id"]), "BOM 销售订单确认失败")
     sales_item.refresh_from_db()
     if sales_item.inventory_check_status != SalesOrderItem.InventoryCheckStatus.SHORTAGE:
         raise CommandError("BOM 成品订单未生成欠料状态")
@@ -347,6 +356,7 @@ def _check_shortage_to_purchase_and_kitting_flow(fixture: dict, operator_id: int
     )
     _assert_result(order_result, "采购需求生成采购单失败")
     purchase_order = PurchaseOrder.objects.get(id=order_result.data["purchase_order_id"])
+    _assert_result(approve_purchase_order(purchase_order.pk, fixture["reviewer_id"]), "采购单独立审核失败")
     purchase_order_item = purchase_order.items.get(material=fixture["raw_material"])
 
     receipt = PurchaseReceipt.objects.create(

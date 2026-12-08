@@ -37,6 +37,10 @@ class DirectShipmentUiJourneyTest(TestCase):
             Permission.objects.get(permission_code=PermissionCode.FINANCE_PAYMENT_PROCESS),
         )
         cls.operator.roles.add(role)
+        cls.reviewer = User.objects.create_user("ui_flow_reviewer", password=cls.user_password)
+        review_role = Role.objects.create(role_code="ui-flow-reviewer", role_name="销售经理")
+        review_role.permissions.add(Permission.objects.get(permission_code=PermissionCode.SALES_APPROVE))
+        cls.reviewer.roles.add(review_role)
         cls.customer = Customer.objects.create(
             customer_no="UI-C001",
             customer_name="UI Customer",
@@ -122,6 +126,7 @@ class DirectShipmentUiJourneyTest(TestCase):
         self.assertEqual(order.status, SalesOrder.Status.PENDING_APPROVAL)
         self.assertEqual(order.total_amount, Decimal("100.00"))
 
+        self.client.force_login(self.reviewer)
         confirm_page = self.client.get(reverse("sales:sales_order_detail", args=[order.id]))
         self.assertContains(confirm_page, "审核确认")
         confirm_response = self.client.post(
@@ -135,6 +140,7 @@ class DirectShipmentUiJourneyTest(TestCase):
         self.assertEqual(item.inventory_check_status, SalesOrderItem.InventoryCheckStatus.SUFFICIENT)
         self.assertEqual(item.line_status, SalesOrderItem.LineStatus.CONFIRMED)
 
+        self.client.force_login(self.operator)
         shipment_page = self.client.get(reverse("sales:sales_order_detail", args=[order.id]))
         self.assertContains(shipment_page, "生成出库单")
         create_shipment_response = self.client.post(reverse("sales:sales_order_create_shipment", args=[order.id]))

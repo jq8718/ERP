@@ -26,7 +26,7 @@
     <form method="post" action="{% url 'sales:sales_order_return_for_revision' order.pk %}">
       {% csrf_token %}
       <input type="text" name="return_reason" placeholder="退回修改原因" required style="width: 180px;">
-      <button class="button" type="submit">退回修改</button>
+      <button class="button" type="submit">驳回 / 退回修改</button>
     </form>
   {% endif %}
   {% if can_recheck_inventory %}
@@ -184,5 +184,6 @@
     </table>
   </div>
 </section>
+{% include "approvals/_order_review_history.html" %}
 {% include "files/_attachment_panel.html" %}
 {% endblock %}

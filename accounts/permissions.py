@@ -13,10 +13,12 @@ class PermissionCode:
     SALES_VIEW = "sales.view"
     SALES_VIEW_ALL = "sales.view_all"
     SALES_PROCESS = "sales.process"
+    SALES_APPROVE = "sales.approve"
     BOM_VIEW = "bom.view"
     BOM_PROCESS = "bom.process"
     PURCHASE_VIEW = "purchase.view"
     PURCHASE_PROCESS = "purchase.process"
+    PURCHASE_APPROVE = "purchase.approve"
     INVENTORY_VIEW = "inventory.view"
     INVENTORY_PROCESS = "inventory.process"
     PRODUCTION_VIEW = "production.view"
@@ -34,10 +36,12 @@ DEFAULT_PERMISSIONS = [
     (PermissionCode.SALES_VIEW, "查看本人销售数据", Permission.PermissionType.MODULE),
     (PermissionCode.SALES_VIEW_ALL, "查看全部销售数据", Permission.PermissionType.DATA_SCOPE),
     (PermissionCode.SALES_PROCESS, "处理销售单据", Permission.PermissionType.ACTION),
+    (PermissionCode.SALES_APPROVE, "审核销售订单", Permission.PermissionType.ACTION),
     (PermissionCode.BOM_VIEW, "查看 BOM", Permission.PermissionType.MODULE),
     (PermissionCode.BOM_PROCESS, "维护和启停 BOM", Permission.PermissionType.ACTION),
     (PermissionCode.PURCHASE_VIEW, "查看采购数据", Permission.PermissionType.MODULE),
     (PermissionCode.PURCHASE_PROCESS, "处理采购单据", Permission.PermissionType.ACTION),
+    (PermissionCode.PURCHASE_APPROVE, "审核采购单", Permission.PermissionType.ACTION),
     (PermissionCode.INVENTORY_VIEW, "查看库存数据", Permission.PermissionType.MODULE),
     (PermissionCode.INVENTORY_PROCESS, "处理库存单据", Permission.PermissionType.ACTION),
     (PermissionCode.PRODUCTION_VIEW, "查看生产数据", Permission.PermissionType.MODULE),

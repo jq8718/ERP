@@ -100,6 +100,7 @@ class ShortageAlertLifecycleTest(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.user = User.objects.create_superuser("sa_admin", "sa@t.com", "Admin@2026!")
+        cls.submitter = User.objects.create_user("sa_sales")
         from masterdata.models import Customer, CustomerProduct, Material
         cls.rm = Material.objects.create(material_code="SA_RM", material_name="SA RM", material_type="raw", base_unit="kg", qty_precision=3, status="active")
         cls.fg = Material.objects.create(material_code="SA_FG", material_name="SA FG", material_type="finished", base_unit="pcs", qty_precision=0, status="active")
@@ -113,7 +114,7 @@ class ShortageAlertLifecycleTest(TestCase):
         Inventory.objects.create(material=cls.rm, location=cls.loc, inventory_type="available", qty=Decimal("0"))
         Inventory.objects.create(material=cls.fg, location=cls.loc, inventory_type="available", qty=Decimal("0"))
         from sales.models import SalesOrder, SalesOrderItem
-        cls.so = SalesOrder.objects.create(sales_order_no="SA_SO", customer=cls.cust, order_date="2026-06-10", status="draft", created_by=cls.user)
+        cls.so = SalesOrder.objects.create(sales_order_no="SA_SO", customer=cls.cust, order_date="2026-06-10", status="draft", created_by=cls.submitter)
         cls.soi = SalesOrderItem.objects.create(sales_order=cls.so, line_no=1, customer_product=cls.cp, finished_material=cls.fg, order_qty=Decimal("10"), unit_price=Decimal("100.00"), line_amount=Decimal("1000.00"), line_status="draft", inventory_check_status="unchecked")
 
     def test_01_shortage_created_when_no_inventory(self):

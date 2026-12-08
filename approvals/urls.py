@@ -4,6 +4,7 @@ from .views import (
     ApprovalActionView,
     ApprovalDetailView,
     ApprovalListView,
+    OrderReviewListView,
     ApprovalRuleCreateView,
     ApprovalRuleDetailView,
     ApprovalRuleListView,
@@ -12,6 +13,7 @@ from .views import (
 app_name = "approvals"
 
 urlpatterns = [
+    path("orders/", OrderReviewListView.as_view(), name="order_review_list"),
     path("", ApprovalListView.as_view(), name="approval_list"),
     path("rules/", ApprovalRuleListView.as_view(), name="approval_rule_list"),
     path("rules/new/", ApprovalRuleCreateView.as_view(), name="approval_rule_create"),

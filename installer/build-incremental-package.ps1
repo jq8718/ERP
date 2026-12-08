@@ -19,7 +19,13 @@ Push-Location $repoRoot
 try {
     & git rev-parse --verify "$BaseRef^{commit}" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Unknown base ref: $BaseRef" }
-    $changed = @(& git diff --name-only --diff-filter=ACMRT $BaseRef HEAD)
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $changed = @(& git -c core.quotepath=false diff --name-only --diff-filter=ACMRT $BaseRef HEAD)
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     if ($LASTEXITCODE -ne 0) { throw "git diff failed" }
     $paths = @($changed | Where-Object {
         $_ -match '^(accounts|approvals|bom|files|finance|inventory|masterdata|notifications|production|purchase|sales|system|templates|config)/' -or
@@ -44,7 +50,7 @@ try {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $OutputDir $relative)).Hash
         "$hash  $relative"
     }
-    Set-Content -LiteralPath (Join-Path $OutputDir 'UPDATE_MANIFEST.sha256') -Encoding ascii -Value $manifest
+    Set-Content -LiteralPath (Join-Path $OutputDir 'UPDATE_MANIFEST.sha256') -Encoding UTF8 -Value $manifest
     Write-Host "Incremental package ready: $OutputDir ($($paths.Count) files)"
 } finally {
     Pop-Location

@@ -40,7 +40,7 @@ from masterdata.models import (
     SupplierType,
 )
 from purchase.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem, SupplierReturn, SupplierReturnItem
-from purchase.services import confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request, create_purchase_request_from_shortages
+from purchase.services import approve_purchase_order, confirm_purchase_receipt, confirm_supplier_return_shipment, create_purchase_order_from_request, create_purchase_request_from_shortages
 from production.models import (
     ProductionMaterialRequisition,
     ProductionMaterialRequisitionItem,
@@ -548,7 +548,7 @@ class Command(BaseCommand):
             line_amount=Decimal("21.00"),
             needed_date=fixture["today"],
         )
-        client = RealHttpClient(base_url, purchase.username, password)
+        client = RealHttpClient(base_url, users["admin"].username, password)
         client.login()
         status, _body = client.post(
             f"/purchase/orders/{order.id}/approve/",
@@ -600,7 +600,7 @@ class Command(BaseCommand):
             line_amount=Decimal("1760.00"),
             line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
         )
-        self._assert_result(confirm_sales_order(sales_order.id, sales_user.id), "销售订单审核")
+        self._assert_result(confirm_sales_order(sales_order.id, users["admin"].id), "销售订单审核")
         shortage = ShortageAlert.objects.get(sales_order_item=sales_item, material=led)
         if shortage.shortage_qty != Decimal("900.0000"):
             raise CommandError(f"LED 灯珠欠料数量异常：{shortage.shortage_qty}")
@@ -614,6 +614,7 @@ class Command(BaseCommand):
         purchase_order = PurchaseOrder.objects.get(id=order_result.data["purchase_order_id"])
         purchase_order.purchase_owner = purchase_user
         purchase_order.save(update_fields=["purchase_owner"])
+        self._assert_result(approve_purchase_order(purchase_order.pk, users["admin"].pk), "采购单独立审核")
         purchase_order_item = purchase_order.items.get(material=led)
         receipt = PurchaseReceipt.objects.create(
             purchase_receipt_no=f"{tag}-GR-LED-001",

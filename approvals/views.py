@@ -1,10 +1,12 @@
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import redirect
 from django.views import View
-from django.views.generic import DetailView
+from django.views.generic import DetailView, TemplateView
 from django.views.generic.edit import CreateView
 
 from accounts.permissions import ErpPermissionRequiredMixin, PermissionCode, user_has_permission
@@ -16,13 +18,37 @@ from .forms import ApprovalRuleForm
 from .models import Approval, ApprovalLog
 from .models import ApprovalRule
 from .services import apply_approval_action
+from .order_permissions import can_review_order_type
+
+
+class OrderReviewListView(LoginRequiredMixin, TemplateView):
+    template_name = "approvals/order_review_list.html"
+
+    def get_context_data(self, **kwargs):
+        from purchase.models import PurchaseOrder
+        from sales.models import SalesOrder
+
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        can_review_sales = can_review_order_type(user, "sales_order")
+        can_review_purchase = can_review_order_type(user, "purchase_order")
+        if not (can_review_sales or can_review_purchase):
+            raise PermissionDenied("仅管理员或有对应单据审核权限的经理可以进入订单审核")
+        context.update(page_title="采购/销售审核", can_review_sales=can_review_sales, can_review_purchase=can_review_purchase)
+        if can_review_sales:
+            orders = SalesOrder.objects.filter(status=SalesOrder.Status.PENDING_APPROVAL).exclude(created_by=user).exclude(submitted_by=user)
+            context["sales_page"] = Paginator(orders.select_related("customer", "created_by", "submitted_by").order_by("created_at", "pk"), 15).get_page(self.request.GET.get("sales_page"))
+        if can_review_purchase:
+            orders = PurchaseOrder.objects.filter(status=PurchaseOrder.Status.PENDING_APPROVAL).exclude(created_by=user).exclude(submitted_by=user).exclude(purchase_owner=user)
+            context["purchase_page"] = Paginator(orders.select_related("supplier", "created_by", "submitted_by").order_by("created_at", "pk"), 15).get_page(self.request.GET.get("purchase_page"))
+        return context
 
 
 class ApprovalListView(ErpListView):
     model = Approval
     page_title = "审批"
     detail_url_name = "approvals:approval_detail"
-    page_actions = (("审批规则", "approvals:approval_rule_list", ""),)
+    page_actions = (("采购/销售审核", "approvals:order_review_list", "primary"), ("审批规则", "approvals:approval_rule_list", ""))
     page_action_permissions = {"approvals:approval_rule_list": PermissionCode.ADMIN_PERMISSION_MANAGE}
     columns = (
         ("审批单号", "approval_no"),
@@ -56,6 +82,12 @@ class ApprovalListView(ErpListView):
             "current_approver",
             "submitted_by",
         )
+
+    def get_page_actions(self):
+        actions = super().get_page_actions()
+        if can_review_order_type(self.request.user, "sales_order") or can_review_order_type(self.request.user, "purchase_order"):
+            return actions
+        return tuple(action for action in actions if action[1] != "approvals:order_review_list")
 
 
 class ApprovalDetailView(LoginRequiredMixin, DetailView):

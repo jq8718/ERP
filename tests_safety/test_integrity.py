@@ -98,7 +98,7 @@ class TransactionIntegrityTest(TestCase):
         from inventory.models import WarehouseLocation
         cls.loc = WarehouseLocation.objects.create(location_code="TX_LOC", location_name="TX Loc")
         from purchase.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem
-        cls.po = PurchaseOrder.objects.create(purchase_order_no="TX_PO01", supplier=cls.sup, order_date="2026-06-10", status="confirmed")
+        cls.po = PurchaseOrder.objects.create(purchase_order_no="TX_PO01", supplier=cls.sup, order_date="2026-06-10", status="approved")
         cls.poi = PurchaseOrderItem.objects.create(purchase_order=cls.po, line_no=1, material=cls.mat, order_qty=Decimal("100"), received_qty=Decimal("0"), unit_price=Decimal("10.00"), line_amount=Decimal("1000.00"), line_status="open")
         cls.pr = PurchaseReceipt.objects.create(purchase_receipt_no="TX_PR01", purchase_order=cls.po, supplier=cls.sup, receipt_date="2026-06-10", status="pending_receive")
         cls.pri = PurchaseReceiptItem.objects.create(purchase_receipt=cls.pr, purchase_order_item=cls.poi, material=cls.mat, received_qty=Decimal("100"), accepted_qty=Decimal("100"), rejected_qty=Decimal("0"), unit_price=Decimal("10.00"), location=cls.loc)

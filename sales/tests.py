@@ -44,6 +44,11 @@ from system.models import AuditLog, PendingEvent
 class SalesServiceTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="tester", password="x")
+        self.reviewer = get_user_model().objects.create_user(username="sales-reviewer", password="x")
+        permission, _ = Permission.objects.get_or_create(permission_code=PermissionCode.SALES_APPROVE, defaults={"permission_name": "审核销售订单", "permission_type": "action"})
+        review_role = Role.objects.create(role_code="sales-reviewer", role_name="销售经理")
+        review_role.permissions.add(permission)
+        self.reviewer.roles.add(review_role)
         self.customer = Customer.objects.create(
             customer_no="C001",
             customer_name="测试客户",
@@ -236,13 +241,13 @@ class SalesServiceTests(TestCase):
         self._batch(self.finished, Decimal("10"))
         order, item = self._sales_order()
 
-        result = confirm_sales_order(order.id, self.user.id)
+        result = confirm_sales_order(order.id, self.reviewer.id)
 
         self.assertTrue(result.success)
         item.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.CONFIRMED)
-        self.assertEqual(order.approved_by_id, self.user.id)
+        self.assertEqual(order.approved_by_id, self.reviewer.id)
         self.assertIsNotNone(order.approved_at)
         self.assertEqual(item.inventory_check_status, SalesOrderItem.InventoryCheckStatus.SUFFICIENT)
         self.assertEqual(item.locked_bom, self.bom)
@@ -252,7 +257,7 @@ class SalesServiceTests(TestCase):
         self._batch(self.raw, Decimal("5"))
         order, item = self._sales_order()
 
-        result = confirm_sales_order(order.id, self.user.id)
+        result = confirm_sales_order(order.id, self.reviewer.id)
 
         self.assertTrue(result.success)
         item.refresh_from_db()
@@ -286,7 +291,7 @@ class SalesServiceTests(TestCase):
             line_status=SalesOrderItem.LineStatus.PENDING_APPROVAL,
         )
 
-        result = confirm_sales_order(order.id, self.user.id)
+        result = confirm_sales_order(order.id, self.reviewer.id)
 
         self.assertTrue(result.success)
         order.refresh_from_db()
@@ -309,7 +314,7 @@ class SalesServiceTests(TestCase):
         self._batch(self.raw, Decimal("5"))
         order, item = self._sales_order(qty=Decimal("10"))
 
-        result = confirm_sales_order(order.id, self.user.id)
+        result = confirm_sales_order(order.id, self.reviewer.id)
 
         self.assertTrue(result.success)
         alert = ShortageAlert.objects.get()
@@ -340,7 +345,7 @@ class SalesServiceTests(TestCase):
         self._batch(self.raw, Decimal("10"))
         order, item = self._sales_order()
 
-        result = confirm_sales_order(order.id, self.user.id)
+        result = confirm_sales_order(order.id, self.reviewer.id)
 
         self.assertTrue(result.success)
         item.refresh_from_db()
@@ -350,7 +355,7 @@ class SalesServiceTests(TestCase):
     def test_create_purchase_request_from_shortages_merges_by_material(self):
         self._batch(self.raw, Decimal("5"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         alert = ShortageAlert.objects.get()
 
         result = create_purchase_request_from_shortages(
@@ -374,7 +379,7 @@ class SalesServiceTests(TestCase):
     def test_confirm_sales_shipment_deducts_finished_inventory_and_marks_order_shipped(self):
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS001",
             sales_order=order,
@@ -1345,7 +1350,7 @@ class SalesOrderViewTests(SalesServiceTests):
         order, item = self._sales_order()
         order.sales_order_no = "SO-SHIP-IMPORT"
         order.save(update_fields=["sales_order_no"])
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         upload = SimpleUploadedFile(
             "sales_shipments.csv",
             (
@@ -1680,6 +1685,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.assertEqual(create_response.status_code, 302)
         self.assertEqual(order.status, SalesOrder.Status.PENDING_APPROVAL)
 
+        self.client.force_login(self.reviewer)
         confirm_response = self.client.post(f"/sales/orders/{order.id}/confirm/", {"current_password": "x"})
 
         self.assertEqual(confirm_response.status_code, 302)
@@ -1689,14 +1695,14 @@ class SalesOrderViewTests(SalesServiceTests):
         self.assertEqual(item.inventory_check_status, SalesOrderItem.InventoryCheckStatus.SHORTAGE)
         self.assertTrue(order.shortage_alerts.exists())
         audit_log = AuditLog.objects.get(action="sales_order_confirm", source_doc_id=order.id)
-        self.assertEqual(audit_log.operator, self.user)
+        self.assertEqual(audit_log.operator, self.reviewer)
         self.assertEqual(audit_log.source_doc_type, "sales_order")
 
     def test_confirmed_unshipped_sales_order_can_return_for_revision(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.SALES_PROCESS)
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         order.refresh_from_db()
         item.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.CONFIRMED)
@@ -1728,11 +1734,11 @@ class SalesOrderViewTests(SalesServiceTests):
         self.assertEqual(audit_log.after_snapshot["operation_reason"], "客户要求修改型号")
 
     def test_sales_order_with_pending_shipment_cannot_return_for_revision(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.SALES_PROCESS)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-RETURN-BLOCK",
             sales_order=order,
@@ -1768,7 +1774,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.bom.enabled_at = None
         self.bom.save(update_fields=["status", "enabled_at"])
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         order.refresh_from_db()
         item.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.PENDING_BOM)
@@ -1812,7 +1818,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.client.force_login(self.user)
         self._grant_permission(PermissionCode.SALES_PROCESS)
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         order.refresh_from_db()
         item.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.CONFIRMED)
@@ -1839,7 +1845,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.bom.enabled_at = None
         self.bom.save(update_fields=["status", "enabled_at"])
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
 
         self.bom.status = Bom.BomStatus.ENABLED
         self.bom.base_qty = Decimal("0")
@@ -1859,7 +1865,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.bom.enabled_at = None
         self.bom.save(update_fields=["status", "enabled_at"])
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         self.client.force_login(self.user)
 
         response = self.client.get(f"/sales/orders/{order.id}/")
@@ -1978,7 +1984,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.assertFalse(AuditLog.objects.filter(action="sales_order_void", source_doc_id=order.id).exists())
 
     def test_sales_order_detail_renders_actions(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.SALES_PROCESS)
         order, item = self._sales_order()
 
@@ -2000,7 +2006,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.assertEqual(order.status, SalesOrder.Status.PENDING_APPROVAL)
 
     def test_sales_order_confirm_requires_second_verify_password(self):
-        self.client.force_login(self.user)
+        self.client.force_login(self.reviewer)
         self._grant_permission(PermissionCode.SALES_PROCESS)
         order, item = self._sales_order()
 
@@ -2020,7 +2026,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.PURCHASE_PROCESS)
         self._batch(self.raw, Decimal("5"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         alert = ShortageAlert.objects.get()
 
         page_response = self.client.get("/sales/shortages/create-purchase-request/")
@@ -2046,7 +2052,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.PURCHASE_VIEW)
         self._batch(self.raw, Decimal("5"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         alert = ShortageAlert.objects.get()
         result = create_purchase_request_from_shortages([alert.id], self.user.id, idempotency_key="view-pr")
         request = PurchaseRequest.objects.get(id=result.data["purchase_request_id"])
@@ -2063,7 +2069,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.SALES_PROCESS)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS001",
             sales_order=order,
@@ -2094,7 +2100,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.client.force_login(self.user)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-PRINT",
             sales_order=order,
@@ -2147,7 +2153,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.client.force_login(self.user)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-PRINT-AMOUNT",
             sales_order=order,
@@ -2298,7 +2304,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.SALES_PROCESS)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS001",
             sales_order=order,
@@ -2348,7 +2354,7 @@ class SalesOrderViewTests(SalesServiceTests):
             batch_status=InventoryBatch.BatchStatus.IN_STOCK,
         )
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-EDIT",
             sales_order=order,
@@ -2396,7 +2402,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.SALES_PROCESS)
         batch = self._batch(self.finished, Decimal("3.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-OVER",
             sales_order=order,
@@ -2437,7 +2443,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.client.force_login(self.user)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-PERM",
             sales_order=order,
@@ -2473,7 +2479,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.SALES_PROCESS)
         batch = self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
         shipment = SalesShipment.objects.create(
             shipment_no="SS-VOID",
             sales_order=order,
@@ -2518,7 +2524,7 @@ class SalesOrderViewTests(SalesServiceTests):
         order.customer_address = address
         order.customer_contract_no = "HT-001"
         order.save(update_fields=["customer_address", "customer_contract_no"])
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
 
         page_response = self.client.get(f"/sales/orders/{order.id}/")
         self.assertContains(page_response, "生成出库单")
@@ -2545,7 +2551,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self._grant_permission(PermissionCode.SALES_PROCESS)
         self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
 
         other_material = Material.objects.create(
             material_code="FG-WB-OTHER",
@@ -2595,7 +2601,7 @@ class SalesOrderViewTests(SalesServiceTests):
         self.client.force_login(self.user)
         self._batch(self.finished, Decimal("10.0000"))
         order, item = self._sales_order()
-        confirm_sales_order(order.id, self.user.id)
+        confirm_sales_order(order.id, self.reviewer.id)
 
         page_response = self.client.get(f"/sales/orders/{order.id}/")
         response = self.client.post(f"/sales/orders/{order.id}/create-shipment/")

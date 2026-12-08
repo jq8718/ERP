@@ -9,6 +9,11 @@
     <a class="button primary" href="{% url 'purchase:purchase_order_edit' purchase_order.pk %}">编辑</a>
   {% endif %}
   <a class="button" href="{% url 'purchase:purchase_order_print' purchase_order.pk %}" target="_blank">打印</a>
+  {% if can_submit %}
+    <form method="post" action="{% url 'purchase:purchase_order_submit' purchase_order.pk %}">
+      {% csrf_token %}<button class="button primary" type="submit">提交审核</button>
+    </form>
+  {% endif %}
   {% if can_approve %}
     <form method="post" action="{% url 'purchase:purchase_order_approve' purchase_order.pk %}">
       {% csrf_token %}
@@ -58,6 +63,8 @@
     <div class="detail-label">备注</div>
     <div class="detail-value">{{ purchase_order.remark }}</div>
   </div>
+  <div class="detail-cell"><div class="detail-label">审核人</div><div class="detail-value">{{ purchase_order.approved_by|default:"" }}</div></div>
+  <div class="detail-cell"><div class="detail-label">审核时间</div><div class="detail-value">{{ purchase_order.approved_at|default:"" }}</div></div>
 </section>
 
 {% if can_approve %}
@@ -179,5 +186,6 @@
     </form>
   </section>
 {% endif %}
+{% include "approvals/_order_review_history.html" %}
 {% include "files/_attachment_panel.html" %}
 {% endblock %}

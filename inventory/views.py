@@ -245,6 +245,20 @@ class InventoryListView(ErpListView):
         return super().get_queryset().select_related("material", "location")
 
 
+class FinishedInventoryListView(InventoryListView):
+    page_title = "成品库存"
+    view_permission_required = (
+        PermissionCode.SALES_VIEW, PermissionCode.SALES_PROCESS, PermissionCode.SALES_VIEW_ALL,
+        PermissionCode.INVENTORY_VIEW, PermissionCode.INVENTORY_PROCESS,
+    )
+    detail_url_name = ""
+    page_actions = (("导出CSV", "inventory:finished_inventory_export", ""),)
+    page_action_permissions = {}
+
+    def get_queryset(self):
+        return super().get_queryset().filter(material__material_type=Material.MaterialType.FINISHED)
+
+
 class InventoryDetailView(LoginRequiredMixin, DetailView):
     model = Inventory
     template_name = "inventory/inventory_detail.html"
@@ -507,6 +521,14 @@ class InventoryExportView(InventoryCsvExportView):
     list_view_class = InventoryListView
     ordering = ("material_id", "location_id")
     select_related = ("material", "location")
+
+
+class FinishedInventoryExportView(InventoryExportView):
+    module = "finished_inventory"
+    list_view_class = FinishedInventoryListView
+
+    def get_queryset(self):
+        return super().get_queryset().filter(material__material_type=Material.MaterialType.FINISHED)
 
 
 class InventoryBatchExportView(InventoryCsvExportView):

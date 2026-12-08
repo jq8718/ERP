@@ -4,9 +4,11 @@ from collections import defaultdict
 from decimal import Decimal
 
 from django.db import transaction
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 
 from inventory.exceptions import InventoryError
+from approvals.order_permissions import can_review_order
 from inventory.models import Inventory, InventoryBatch, InventoryTransaction
 from inventory.services import deduct_batch_inventory
 from sales.models import ShortageAlert
@@ -23,6 +25,25 @@ from .models import (
     SupplierReturn,
     SupplierReturnItem,
 )
+
+
+def approve_purchase_order(purchase_order_id: int, operator_id: int) -> ServiceResult:
+    with transaction.atomic():
+        order = PurchaseOrder.objects.select_for_update().filter(pk=purchase_order_id).first()
+        if order is None:
+            return ServiceResult(False, "DOC_NOT_FOUND", "采购单不存在")
+        operator = get_user_model().objects.filter(pk=operator_id).first()
+        if not operator or not can_review_order(operator, order):
+            return ServiceResult(False, "AUTH_NO_PERMISSION", "须由其他管理员或有采购审核权限的经理审核，制单人、提交人和采购经办人不能自审")
+        if order.status != PurchaseOrder.Status.PENDING_APPROVAL:
+            return ServiceResult(False, "STATE_INVALID_TRANSITION", "只有待审核采购单可以审核通过")
+        if not order.items.exists():
+            return ServiceResult(False, "DOC_NOT_FOUND", "采购单没有明细，不能审核通过")
+        order.status = PurchaseOrder.Status.APPROVED
+        order.approved_by_id = operator_id
+        order.approved_at = timezone.now()
+        order.save(update_fields=["status", "approved_by", "approved_at"])
+    return ServiceResult(True, message="采购单已审核通过，可以生成进货单", data={"purchase_order_id": order.pk, "status": order.status})
 
 
 def confirm_purchase_receipt(
@@ -47,6 +68,8 @@ def confirm_purchase_receipt(
             )
             if receipt.status not in [PurchaseReceipt.Status.PENDING_RECEIVE, PurchaseReceipt.Status.PARTIAL_RECEIVED]:
                 return ServiceResult(False, "STATE_INVALID_TRANSITION", "当前进货单状态不能确认入库")
+            if receipt.purchase_order.status not in [PurchaseOrder.Status.APPROVED, PurchaseOrder.Status.PARTIAL_RECEIVED]:
+                return ServiceResult(False, "STATE_INVALID_TRANSITION", "采购单须先由其他管理员或采购经理审核通过，才能确认入库")
 
             items = list(
                 PurchaseReceiptItem.objects.select_for_update()
@@ -330,9 +353,10 @@ def create_purchase_order_from_request(
             order = PurchaseOrder.objects.create(
                 purchase_order_no=next_document_no("PO"),
                 supplier_id=supplier_id,
-                status=PurchaseOrder.Status.APPROVED,
+                status=PurchaseOrder.Status.PENDING_APPROVAL,
                 order_date=timezone.localdate(),
                 created_by_id=operator_id,
+                submitted_by_id=operator_id,
                 remark=f"由采购需求 {purchase_request.purchase_request_no} 生成",
             )
 

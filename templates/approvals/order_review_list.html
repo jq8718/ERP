@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+  .review-actions { min-width: 300px; }
+  .review-actions .form-actions { flex-wrap: nowrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+  .review-actions input { width: 180px; min-width: 0; flex: 1; }
+  .review-actions button { white-space: nowrap; }
+</style>
+<h1>采购/销售审核</h1>
+<p class="muted">审核前请查看单据明细。驳回时须填写原因，销售或采购修改后可重新提交。制单人、提交人及采购经办人不能自审。</p>
+{% if can_review_sales %}
+<section class="panel" style="margin-bottom: 18px;">
+  <h2>待审核销售订单（{{ sales_page.paginator.count }}）</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>订单号</th><th>客户</th><th>订单日期</th><th>制单人</th><th>提交人</th><th>审核操作</th></tr></thead>
+    <tbody>{% for order in sales_page %}<tr>
+      <td><a href="{% url 'sales:sales_order_detail' order.pk %}">{{ order.sales_order_no }}</a></td><td>{{ order.customer.customer_name }}</td><td>{{ order.order_date|date:"Y-m-d" }}</td><td>{{ order.created_by|default:"" }}</td><td>{{ order.submitted_by|default:"" }}</td>
+      <td class="review-actions"><a class="button" href="{% url 'sales:sales_order_detail' order.pk %}">查看明细</a>
+        <form method="post" action="{% url 'sales:sales_order_confirm' order.pk %}" class="form-actions">{% csrf_token %}<input type="password" name="current_password" autocomplete="current-password" placeholder="当前密码" aria-label="当前密码" required><button class="button primary" type="submit">审核通过</button></form>
+        <form method="post" action="{% url 'sales:sales_order_return_for_revision' order.pk %}" class="form-actions">{% csrf_token %}<input type="text" name="return_reason" placeholder="驳回原因" aria-label="驳回原因" required><button class="button" type="submit">驳回</button></form>
+      </td>
+    </tr>{% empty %}<tr><td colspan="6" class="empty">暂无待您审核的销售订单</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="form-actions" style="padding: 12px;">{% if sales_page.has_previous %}<a class="button" href="?sales_page={{ sales_page.previous_page_number }}&amp;purchase_page={{ purchase_page.number|default:1 }}">上一页</a>{% endif %}<span>第 {{ sales_page.number }} / {{ sales_page.paginator.num_pages }} 页</span>{% if sales_page.has_next %}<a class="button" href="?sales_page={{ sales_page.next_page_number }}&amp;purchase_page={{ purchase_page.number|default:1 }}">下一页</a>{% endif %}</div>
+</section>
+{% endif %}
+{% if can_review_purchase %}
+<section class="panel">
+  <h2>待审核采购单（{{ purchase_page.paginator.count }}）</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>采购单号</th><th>供应商</th><th>订单日期</th><th>制单人</th><th>提交人</th><th>审核操作</th></tr></thead>
+    <tbody>{% for order in purchase_page %}<tr>
+      <td><a href="{% url 'purchase:purchase_order_detail' order.pk %}">{{ order.purchase_order_no }}</a></td><td>{{ order.supplier.supplier_name }}</td><td>{{ order.order_date|date:"Y-m-d" }}</td><td>{{ order.created_by|default:"" }}</td><td>{{ order.submitted_by|default:"" }}</td>
+      <td class="review-actions"><a class="button" href="{% url 'purchase:purchase_order_detail' order.pk %}">查看明细</a>
+        <form method="post" action="{% url 'purchase:purchase_order_approve' order.pk %}" class="form-actions">{% csrf_token %}<input type="password" name="current_password" autocomplete="current-password" placeholder="当前密码" aria-label="当前密码" required><button class="button primary" type="submit">审核通过</button></form>
+        <form method="post" action="{% url 'purchase:purchase_order_reject' order.pk %}" class="form-actions">{% csrf_token %}<input type="text" name="reject_reason" placeholder="驳回原因" aria-label="驳回原因" required><button class="button" type="submit">驳回</button></form>
+      </td>
+    </tr>{% empty %}<tr><td colspan="6" class="empty">暂无待您审核的采购单</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="form-actions" style="padding: 12px;">{% if purchase_page.has_previous %}<a class="button" href="?purchase_page={{ purchase_page.previous_page_number }}&amp;sales_page={{ sales_page.number|default:1 }}">上一页</a>{% endif %}<span>第 {{ purchase_page.number }} / {{ purchase_page.paginator.num_pages }} 页</span>{% if purchase_page.has_next %}<a class="button" href="?purchase_page={{ purchase_page.next_page_number }}&amp;sales_page={{ sales_page.number|default:1 }}">下一页</a>{% endif %}</div>
+</section>
+{% endif %}
+{% endblock %}

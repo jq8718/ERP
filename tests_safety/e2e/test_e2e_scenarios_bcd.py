@@ -106,7 +106,7 @@ class EndToEndScenarioDTest(TestCase):
         from purchase.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem
         from purchase.services import confirm_purchase_receipt, confirm_supplier_return_shipment
         from inventory.models import InventoryBatch
-        po = PurchaseOrder.objects.create(purchase_order_no="E2ED_PO01", supplier=self.sup, order_date="2026-06-10", status="confirmed")
+        po = PurchaseOrder.objects.create(purchase_order_no="E2ED_PO01", supplier=self.sup, order_date="2026-06-10", status="approved")
         poi = PurchaseOrderItem.objects.create(purchase_order=po, line_no=1, material=self.rm, order_qty=Decimal("100"), received_qty=Decimal("0"), unit_price=Decimal("10.00"), line_amount=Decimal("1000.00"), line_status="open")
         pr = PurchaseReceipt.objects.create(purchase_receipt_no="E2ED_PR01", purchase_order=po, supplier=self.sup, receipt_date="2026-06-12", status="pending_receive")
         pri = PurchaseReceiptItem.objects.create(purchase_receipt=pr, purchase_order_item=poi, material=self.rm, received_qty=Decimal("100"), accepted_qty=Decimal("90"), rejected_qty=Decimal("10"), unit_price=Decimal("10.00"), location=self.loc)
